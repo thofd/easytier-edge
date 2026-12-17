@@ -1,4 +1,4 @@
-name: EasyTier-Edge Cloudflare Deploy
+name: EasyTier-Edge Cloudflare
 
 # 单文件：云端构建 + 部署，全程零本地工具链（不需要本地装 Rust / Node / pnpm）。
 #
