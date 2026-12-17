@@ -1,0 +1,94 @@
+name: EasyTier-Edge Cloudflare Deploy
+
+# 单文件：云端构建 + 部署，全程零本地工具链（不需要本地装 Rust / Node / pnpm）。
+#
+# 两个动作，用手动运行时的输入参数选择：
+#   - 自动：push 到 main 分支 -> 只跑 deploy（编译 WASM + 写密钥 + 部署）
+#   - 手动：Actions 页 Run workflow -> 选择
+#       deploy        = 编译 WASM + 写密钥 + 部署
+#       generate-keys = 只生成 X25519 密钥对并打印到日志（复制 LOCAL_PRIVATE_KEY= / LOCAL_PUBLIC_KEY= 两行填 Secrets）
+#
+# 使用：
+#   1. 把本文件放到 fork 仓库的 .github/workflows/ 下
+#   2. repo Settings -> Secrets and variables -> Actions 添加 5 个 Secrets：
+#        CLOUDFLARE_API_TOKEN    # Cloudflare API Token（Edit Cloudflare Workers 模板）
+#        CLOUDFLARE_ACCOUNT_ID   # Cloudflare 账号 ID
+#        EASYTIER_NETWORKS       # JSON 数组，如 [{"network_name":"office","network_secret":"<强随机密码>"}]
+#        LOCAL_PRIVATE_KEY       # 云端 generate-keys 生成的私钥（Base64）
+#        LOCAL_PUBLIC_KEY        # 云端 generate-keys 生成的公钥（Base64）
+#   3. 先手动跑一次 generate-keys 拿密钥填 Secrets；再 push 或手动跑 deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "选择动作：deploy（编译+部署） / generate-keys（仅生成密钥）"
+        required: true
+        default: deploy
+        type: choice
+        options:
+          - deploy
+          - generate-keys
+
+permissions:
+  contents: read
+
+jobs:
+  generate-keys:
+    name: Generate and print X25519 keypair
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'generate-keys'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Print keypair
+        run: node scripts/generate-keypair.mjs
+
+  deploy:
+    name: Build WASM and deploy Worker
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'deploy')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      EASYTIER_NETWORKS: ${{ secrets.EASYTIER_NETWORKS }}
+      LOCAL_PRIVATE_KEY: ${{ secrets.LOCAL_PRIVATE_KEY }}
+      LOCAL_PUBLIC_KEY: ${{ secrets.LOCAL_PUBLIC_KEY }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install Rust toolchain (wasm32 target)
+        run: rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build WebAssembly core
+        run: pnpm run build:wasm
+
+      - name: Write Worker secrets
+        run: |
+          echo "$EASYTIER_NETWORKS" | pnpm exec wrangler secret put EASYTIER_NETWORKS
+          echo "$LOCAL_PRIVATE_KEY" | pnpm exec wrangler secret put LOCAL_PRIVATE_KEY
+          echo "$LOCAL_PUBLIC_KEY" | pnpm exec wrangler secret put LOCAL_PUBLIC_KEY
+
+      - name: Deploy to Cloudflare
+        run: pnpm exec wrangler deploy
